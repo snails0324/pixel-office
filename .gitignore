@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+# 個人資料：會議過程檔、備份、對話框工作資料夾的工具副本
+.local/
+*.bak*
+.pixel_office.before_*
+.office_tools/
+office_config.json
+.claude/settings.local.json
+.DS_Store
+Thumbs.db

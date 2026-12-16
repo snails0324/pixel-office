@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "pixel-office", "runtimeExecutable": "python", "runtimeArgs": ["app/office_server.py", "--port", "8765"], "port": 8765 }
+  ]
+}
