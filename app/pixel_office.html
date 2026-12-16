@@ -1819,7 +1819,7 @@ function renderQuota(){
   const sources=families.filter(({id})=>roster[id]?.source).map(({id,name})=>`${name} ${esc(roster[id].source)}`);
   quotaBody.innerHTML=rows.join('')+(strengths?`<h3>模型強項</h3>${strengths}`:'')
     +(advice?`<h3>分工建議</h3><ul>${advice}</ul>`:'')
-    +`<p class="quota-meta">${sources.length?`資料來源：${sources.join(' · ')}。 `:''}Claude 額度為快取。</p>`;
+    +`<p class="quota-meta">${sources.length?`資料來源：${sources.join(' · ')}。 `:''}Claude 用量每 10 分鐘即時讀取一次。</p>`;
   quotaBody.scrollTop=scroll;
 }
 

@@ -4,5 +4,6 @@
     "codex": "",
     "gemini": ""
   },
-  "workspace": ""
+  "workspace": "",
+  "claude_usage_probe_minutes": 10
 }

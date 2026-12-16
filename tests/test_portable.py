@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -19,7 +20,7 @@ class PortableTests(unittest.TestCase):
         self.home = temp / 'home'
         self.home.mkdir()
         self.config = temp / 'office_config.json'
-        self.enterContext(patch.dict(os.environ, OFFICE_HOME=str(self.home), OFFICE_CONFIG=str(self.config)))
+        self.enterContext(patch.dict(os.environ, OFFICE_HOME=str(self.home), OFFICE_CONFIG=str(self.config), OFFICE_NO_PROBE='1'))
         self.office = importlib.reload(importlib.import_module('office_server'))
         self.office.OFFICE_CONFIG = self.config
         self.chat = importlib.import_module('chat_bridge')
@@ -132,6 +133,45 @@ class PortableTests(unittest.TestCase):
                           return_value=status(claude='ok', codex='unknown', gemini='missing')),                 patch.object(office.chat_bridge, 'start') as start:
             start.return_value.id, start.return_value.session_id = 'abc', None
             self.assertEqual(office.start_chat({'message': 'hi', 'models': ['codex']})['chat_id'], 'abc')
+
+    # ---- Claude 即時用量 ----
+    def roster(self):
+        sys.path.insert(0, str(ROOT / 'orchestration' / 'scripts'))
+        return importlib.reload(importlib.import_module('roster'))
+
+    def test_claude_usage_from_rate_limit_event(self):
+        roster = self.roster()
+        future = int(time.time()) + 3600
+        self.assertTrue(roster.save_claude_usage({'unifiedWindows': {
+            'five_hour': {'utilization': 0.62, 'resetsAt': future},
+            'seven_day': {'utilization': 0.14, 'resetsAt': future}}}))
+        q = roster.claude_quota(live=False)
+        self.assertEqual((q['5h'], q['week']), (62.0, 14.0))
+        self.assertIn('即時', q['source'])
+        self.assertFalse(roster.save_claude_usage({}))
+
+    def test_claude_usage_after_reset_is_unknown_not_zero(self):
+        roster = self.roster()
+        past = int(time.time()) - 60
+        roster.save_claude_usage({'unifiedWindows': {'five_hour': {'utilization': 0.9, 'resetsAt': past}}})
+        self.assertIsNone(roster.claude_quota(live=False)['5h'])
+        Path(roster.USAGE_CACHE).unlink()
+        (self.home / '.claude.json').write_text(json.dumps({'cachedUsageUtilization': {'utilization': {
+            'five_hour': {'utilization': 21, 'resets_at': '2020-01-01T00:00:00+00:00'}}}}), encoding='utf-8')
+        q = roster.claude_quota(live=False)
+        self.assertIsNone(q['5h'])            # 舊版會誤報成 0%
+        self.assertIn('舊快取', q['source'])
+
+    def test_chat_stream_updates_usage_for_free(self):
+        seen = []
+        self.chat.on_rate_limit = seen.append
+        try:
+            c = self.chat.Chat('abc', None)
+            self.chat._handle(c, {'type': 'rate_limit_event', 'rate_limit_info': {'x': 1}})
+            self.assertEqual(seen, [{'x': 1}])
+            self.assertEqual(c.events, [])
+        finally:
+            self.chat.on_rate_limit = None
 
 
 if __name__ == '__main__':

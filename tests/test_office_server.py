@@ -93,7 +93,7 @@ class OfficeTests(unittest.TestCase):
         self.home = Path(temp) / 'home'
         self.home.mkdir()
         self.config = Path(temp) / 'office_config.json'
-        self.enterContext(patch.dict(os.environ, OFFICE_HOME=str(self.home), OFFICE_CONFIG=str(self.config)))
+        self.enterContext(patch.dict(os.environ, OFFICE_HOME=str(self.home), OFFICE_CONFIG=str(self.config), OFFICE_NO_PROBE='1'))
         self.office = importlib.reload(importlib.import_module('office_server'))
         self.office.OFFICE_CONFIG = self.config
         self.ollama = self.serve(FakeOllama)

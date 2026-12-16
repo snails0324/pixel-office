@@ -28,6 +28,7 @@ STDERR_LIMIT = 16 * 1024
 
 _chats = {}
 _lock = threading.Lock()
+on_rate_limit = None   # 伺服器設定：收到 rate_limit_event 時更新 Claude 用量快取（不花額度）
 
 
 def _short(s, n=90):
@@ -251,6 +252,12 @@ def _handle(chat, j):
     t = j.get('type')
     if j.get('session_id'):
         chat.session_id = j['session_id']
+    if t == 'rate_limit_event' and on_rate_limit:
+        try:
+            on_rate_limit(j.get('rate_limit_info'))
+        except Exception:  # noqa: BLE001 — 用量快取寫不進去不影響對話
+            pass
+        return
     if t == 'assistant':
         for b in (j.get('message') or {}).get('content') or []:
             if b.get('type') == 'text' and b.get('text', '').strip():

@@ -2,14 +2,15 @@
 用法:  python roster.py            （人看的表）
        python roster.py --json     （給像素辦公室 / 程式用）
 資料來源（全部唯讀）:
-  Claude : ~/.claude.json  cachedUsageUtilization（Claude Code 自己快取的 5 小時 / 7 天用量）
+  Claude : 即時探測（claude -p 的 rate_limit_event，約 1k token、每 10 分鐘最多一次）
+           → 快取在 ~/.claude/orchestration/claude_usage.json；拿不到才退回 ~/.claude.json 的舊快取
   Codex  : ~/.codex/sessions/**/rollout-*.jsonl 最新的 rate_limits；~/.codex/config.toml 的 model
   Gemini : `agy usage --json`（5 小時 / 每週剩餘比例）；讀不到才退回 ledger 推估
   本地   : ~/.claude/orchestration/office_config.json 的 local_agents（像素辦公室裡「新增本地模型」選的）
            + Ollama http://127.0.0.1:11434 是否在線
 環境變數 OFFICE_HOME 可改用假的家目錄（測試用）。
 """
-import datetime as dt, glob, json, os, re, sys, urllib.request
+import datetime as dt, glob, json, os, re, shutil, subprocess, sys, time, urllib.request
 
 HOME = os.environ.get('OFFICE_HOME') or os.path.expanduser('~')
 ORCH = os.path.join(HOME, '.claude', 'orchestration')
@@ -45,18 +46,105 @@ def _iso_future(s):
         return False, None
 
 
-def claude_quota():
-    d = _load_json(os.path.join(HOME, '.claude.json')) or {}
-    u = ((d.get('cachedUsageUtilization') or {}).get('utilization')) or {}
-    out = {'source': '~/.claude.json 快取（Claude Code 更新它時才會變）'}
-    for key, label in (('five_hour', '5h'), ('seven_day', 'week')):
-        w = u.get(key) or {}
-        pct = w.get('utilization_precise', w.get('utilization'))
-        future, t = _iso_future(w.get('resets_at'))
-        if pct is not None and not future:   # 重置時間已過 → 這個視窗其實已歸零
-            pct, t = 0.0, None
-        out[label] = pct
-        out[label + '_resets'] = t.astimezone().strftime('%m-%d %H:%M') if t else None
+USAGE_CACHE = os.path.join(ORCH, 'claude_usage.json')
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+
+
+def _probe_minutes():
+    """office_config.json 的 claude_usage_probe_minutes（預設 10；0 = 不探測）。"""
+    if os.environ.get('OFFICE_NO_PROBE'):
+        return 0
+    v = (_load_json(CONFIG) or {}).get('claude_usage_probe_minutes', 10)
+    return v if isinstance(v, (int, float)) and v >= 0 else 10
+
+
+def save_claude_usage(info):
+    """把 rate_limit_event 的 rate_limit_info 存成快取。對話框跑 claude -p 時也會呼叫（免費更新）。"""
+    windows = (info or {}).get('unifiedWindows') or {}
+    rec = {'fetched': time.time()}
+    for key in ('five_hour', 'seven_day'):
+        w = windows.get(key) or {}
+        if isinstance(w.get('utilization'), (int, float)):
+            rec[key] = {'pct': round(w['utilization'] * 100, 1), 'resets': w.get('resetsAt')}
+    if len(rec) == 1:
+        return False
+    os.makedirs(ORCH, exist_ok=True)
+    tmp = USAGE_CACHE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(rec, f)
+    os.replace(tmp, USAGE_CACHE)
+    return True
+
+
+def probe_claude_usage():
+    """用最小的 claude -p 呼叫（haiku、不帶工具與系統提示，約 1k token）取得即時用量。"""
+    exe = shutil.which('claude')
+    if not exe:
+        return False
+    cmd = [exe, '-p', '--model', 'haiku', '--output-format', 'stream-json', '--verbose',
+           '--no-session-persistence', '--max-turns', '1', '--tools', '', '--system-prompt', 'Reply ok.',
+           '--strict-mcp-config', '--disable-slash-commands', '--setting-sources', '']
+    try:
+        r = subprocess.run(cmd, input='ok', capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=60, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for line in r.stdout.splitlines():
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        if j.get('type') == 'rate_limit_event' and save_claude_usage(j.get('rate_limit_info')):
+            return True
+    return False
+
+
+def _epoch_label(sec):
+    try:
+        return dt.datetime.fromtimestamp(sec).strftime('%m-%d %H:%M')
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def claude_quota(live=True):
+    out = {}
+    cache = _load_json(USAGE_CACHE) or {}
+    age = time.time() - (cache.get('fetched') or 0)
+    minutes = _probe_minutes() if live else 0
+    if minutes and age > minutes * 60:
+        # 先記下嘗試時間：探測失敗也不會每次都重試
+        last_try = (_load_json(USAGE_CACHE + '.try') or {}).get('t', 0)
+        if time.time() - last_try > minutes * 60:
+            try:
+                os.makedirs(ORCH, exist_ok=True)
+                with open(USAGE_CACHE + '.try', 'w', encoding='utf-8') as f:
+                    json.dump({'t': time.time()}, f)
+            except OSError:
+                pass
+            if probe_claude_usage():
+                cache = _load_json(USAGE_CACHE) or {}
+                age = time.time() - (cache.get('fetched') or 0)
+    if cache.get('fetched'):
+        out['source'] = f'即時讀取（{int(age // 60)} 分鐘前）'
+        for key, label in (('five_hour', '5h'), ('seven_day', 'week')):
+            w = cache.get(key) or {}
+            pct, resets = w.get('pct'), w.get('resets')
+            if isinstance(resets, (int, float)) and resets < time.time():
+                pct, resets = None, None    # 視窗已重置，新視窗用了多少要重新讀
+            out[label] = pct
+            out[label + '_resets'] = _epoch_label(resets) if resets else None
+    else:
+        d = _load_json(os.path.join(HOME, '.claude.json')) or {}
+        u = ((d.get('cachedUsageUtilization') or {}).get('utilization')) or {}
+        out['source'] = '~/.claude.json 舊快取（可能過時）'
+        for key, label in (('five_hour', '5h'), ('seven_day', 'week')):
+            w = u.get(key) or {}
+            pct = w.get('utilization_precise', w.get('utilization'))
+            future, t = _iso_future(w.get('resets_at'))
+            if not future:   # 重置時間已過：新視窗的用量未知（不可以當成 0%）
+                pct, t = None, None
+            out[label] = pct
+            out[label + '_resets'] = t.astimezone().strftime('%m-%d %H:%M') if t else None
     s = _load_json(os.path.join(HOME, '.claude', 'settings.json')) or {}
     out['default_model'] = s.get('model') or '（未指定）'
     return out
@@ -223,8 +311,8 @@ def advice(r):
     return tips
 
 
-def build():
-    r = {'claude': claude_quota(), 'codex': codex_quota(), 'gemini': gemini_quota(), 'local': local_roster(),
+def build(live=True):
+    r = {'claude': claude_quota(live), 'codex': codex_quota(), 'gemini': gemini_quota(), 'local': local_roster(),
          'strengths': STRENGTHS, 'generated': dt.datetime.now().astimezone().isoformat(timespec='seconds')}
     for fam in ('claude', 'codex', 'gemini'):
         r[fam]['headroom'] = headroom(r[fam])

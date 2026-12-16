@@ -68,6 +68,7 @@ float_office.py：啟動（或沿用）伺服器 → 開 app 視窗 → Windows 
 |---|---|
 | `~/.claude/orchestration/office_config.json` | 個人設定（見 README） |
 | `~/.claude/orchestration/ledger.jsonl` | 外部通道執行帳本 |
+| `~/.claude/orchestration/claude_usage.json` | Claude 即時用量快取（探測或對話框的 `rate_limit_event` 寫入） |
 | `~/PixelOffice/workspace/` | 對話框的工作資料夾（可在設定改） |
 | Windows `%LOCALAPPDATA%\PixelOffice\edge-profile` | 迷你視窗專用的瀏覽器設定檔 |
 | macOS `~/Library/Application Support/PixelOffice/` · Linux `~/.cache/pixel-office/` | 同上 |

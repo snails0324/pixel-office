@@ -36,8 +36,32 @@ try:
     import roster  # noqa: E402
 except ImportError:
     roster = None
+if roster is not None:
+    chat_bridge.on_rate_limit = roster.save_claude_usage
 _roster_cache = {'t': 0.0, 'v': None}
 _roster_cache_lock = threading.Lock()
+_probe_lock = threading.Lock()
+
+
+def _probe_claude_in_background():
+    """Claude 即時用量探測要 2–5 秒：放背景跑，完成後讓額度快取失效。"""
+    if not _probe_lock.acquire(blocking=False):
+        return
+    def fetched():
+        return (roster._load_json(roster.USAGE_CACHE) or {}).get('fetched')
+
+    def work():
+        try:
+            before = fetched()
+            roster.claude_quota(live=True)   # 到期才會真的探測
+            if fetched() != before:          # 有新資料才讓額度快取失效
+                with _roster_cache_lock:
+                    _roster_cache['t'] = 0.0
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            _probe_lock.release()
+    threading.Thread(target=work, name='claude-usage-probe', daemon=True).start()
 
 
 def roster_snapshot():
@@ -45,7 +69,8 @@ def roster_snapshot():
         raise ApiError(500, '找不到 orchestration/scripts/roster.py（專案檔案不完整？）')
     with _roster_cache_lock:
         if time.time() - _roster_cache['t'] > 10 or _roster_cache['v'] is None:
-            _roster_cache.update(v=roster.build(), t=time.time())
+            _roster_cache.update(v=roster.build(live=False), t=time.time())
+            _probe_claude_in_background()
         return _roster_cache['v']
 
 

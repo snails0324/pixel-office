@@ -89,7 +89,8 @@ python install.py
 {
   "local_agents": [],
   "models": { "codex": "", "gemini": "" },
-  "workspace": ""
+  "workspace": "",
+  "claude_usage_probe_minutes": 10
 }
 ```
 
@@ -99,6 +100,7 @@ python install.py
 | `models.codex` | 對話框派工給 Codex 時用的模型；空白 = 用 `~/.codex/config.toml` 的預設 |
 | `models.gemini` | 派工給 Gemini（`agy --model`）的模型；空白 = 用 agy 自己的預設 |
 | `workspace` | 對話框的工作資料夾；空白 = `~/PixelOffice/workspace` |
+| `claude_usage_probe_minutes` | 多久即時讀一次 Claude 用量（預設 10 分鐘，每次約 1k token、用 haiku；0 = 關閉，只用 Claude Code 自己的舊快取） |
 
 環境變數：`OFFICE_PORT`（預設 8765）、`OFFICE_CONFIG`（設定檔位置）、`OLLAMA_HOST`、`OFFICE_HOME`（測試用的假家目錄）。
 
