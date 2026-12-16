@@ -89,6 +89,50 @@ class PortableTests(unittest.TestCase):
         self.assertTrue((self.home / '.claude' / 'skills' / 'orchestration' / 'SKILL.md').is_file())
         self.assertTrue((self.home / '.claude' / 'skills' / 'orchestration' / 'scripts' / 'roster.py').is_file())
 
+    # ---- 帳號 / 登入狀態 ----
+    def test_accounts_classify_cli_answers(self):
+        acc = importlib.import_module('accounts')
+        cases = [
+            ('claude', (0, '{"loggedIn": true}'), 'ok'),
+            ('claude', (1, 'x {"loggedIn": false, "authMethod": "none"}'), 'logged_out'),
+            ('claude', (2, 'error: unknown command auth'), 'unknown'),
+            ('codex', (0, 'Logged in using ChatGPT'), 'ok'),
+            ('codex', (1, 'Not logged in'), 'logged_out'),
+            ('codex', (None, ''), 'unknown'),
+            ('gemini', (0, '{"groups": []}'), 'ok'),
+            ('gemini', (1, 'network error'), 'unknown'),
+        ]
+        for family, answer, expected in cases:
+            with self.subTest(family=family, answer=answer),                     patch.object(acc.shutil, 'which', return_value='/bin/x'),                     patch.object(acc, '_run', return_value=answer):
+                result = acc.check_one(family)
+                self.assertEqual(result['state'], expected)
+                self.assertEqual(result['usable'], expected in ('ok', 'unknown'))
+        with patch.object(acc.shutil, 'which', return_value=None):
+            self.assertEqual(acc.check_one('codex')['state'], 'missing')
+            self.assertIn('npm install', acc.check_one('codex')['message'])
+
+    def test_chat_rejects_models_without_account(self):
+        def status(**states):
+            return {f: {'state': st, 'usable': st in ('ok', 'unknown'), 'message': f'{f}:{st}', 'login': '', 'name': f}
+                    for f, st in states.items()}
+        office = self.office
+        with patch.object(office.accounts, 'check_all',
+                          return_value=status(claude='ok', codex='logged_out', gemini='missing')),                 patch.object(office.chat_bridge, 'start') as start:
+            for models, msg in ((['codex'], 'codex:logged_out'), (['gemini'], 'gemini:missing')):
+                with self.assertRaises(office.ApiError) as ctx:
+                    office.start_chat({'message': 'hi', 'models': models})
+                self.assertEqual((ctx.exception.status, str(ctx.exception)), (400, msg))
+            start.assert_not_called()
+        with patch.object(office.accounts, 'check_all',
+                          return_value=status(claude='missing', codex='ok', gemini='ok')),                 patch.object(office.chat_bridge, 'start') as start:
+            with self.assertRaises(office.ApiError):
+                office.start_chat({'message': 'hi', 'models': ['codex']})
+            start.assert_not_called()
+        with patch.object(office.accounts, 'check_all',
+                          return_value=status(claude='ok', codex='unknown', gemini='missing')),                 patch.object(office.chat_bridge, 'start') as start:
+            start.return_value.id, start.return_value.session_id = 'abc', None
+            self.assertEqual(office.start_chat({'message': 'hi', 'models': ['codex']})['chat_id'], 'abc')
+
 
 if __name__ == '__main__':
     unittest.main()

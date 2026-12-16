@@ -104,6 +104,10 @@ class OfficeTests(unittest.TestCase):
         self.server = self.serve(self.office.H)
         self.origin = f'http://127.0.0.1:{self.server.server_port}'
         self.enterContext(patch.object(self.office.shutil, 'which', return_value=None))
+        # 對話測試用假的 claude CLI；帳號檢查一律當成可用（帳號檢查另有 test_portable 測）
+        ok = {f: {'state': 'ok', 'usable': True, 'message': '', 'login': '', 'name': f}
+              for f in ('claude', 'codex', 'gemini')}
+        self.enterContext(patch.object(self.office.accounts, 'check_all', return_value=ok))
 
     def serve(self, handler):
         server = ThreadingHTTPServer(('127.0.0.1', 0), handler)

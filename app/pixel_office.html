@@ -179,6 +179,12 @@ html.mini .office-panel{inset:2px;width:auto;height:auto;margin:0;padding:6px;ga
 .chat-chip{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--line);padding:2px 4px;overflow-wrap:anywhere}
 .chat-chip:has(input:checked){border-color:var(--muted);background:var(--bg)}
 .chat-chip input{width:auto;margin:0;accent-color:var(--ink)}
+.chat-chip.unavailable{opacity:.55;border-style:dashed}
+.chat-chip .acct-tag{font-size:10px;color:var(--err,#c0392b)}
+#chatAccountNote{margin:2px 0;font-size:12px;line-height:1.5}
+#chatAccountNote ul{margin:2px 0 2px 18px;padding:0}
+#chatAccountNote code{user-select:all}
+#chatAccountNote button{font-size:11px;padding:0 6px;margin-left:4px}
 .quota-meter{display:inline-block;vertical-align:middle;height:4px;width:100%;background:var(--line)}
 .quota-meter span{display:block;height:100%;width:var(--fill);background:var(--meter-color,var(--done))}
 .chat-chip .quota-meter{width:18px}
@@ -306,6 +312,7 @@ html.mini .chat-compose textarea{height:38px}
   </div>
   <div id="chatModels" class="chat-models" role="group" aria-label="參與模型"></div>
   <p id="chatLocalNote" hidden>本地模型未啟用，不參與分工</p>
+  <div id="chatAccountNote" role="status" hidden></div>
   <div class="chat-modes" role="group" aria-label="協作模式">
     <button type="button" data-mode="coop" aria-pressed="true">🤝 合作</button>
     <button type="button" data-mode="debate" aria-pressed="false">⚔️ 對抗</button>
@@ -1445,6 +1452,44 @@ async function refreshRoster(force=false){
   }
 }
 
+// 各家 CLI 安裝 / 登入狀態（/api/accounts，伺服器快取 60 秒）
+let accountStatus=null, accountsRequest=null;
+async function refreshAccounts(force=false){
+  if (demo){ accountStatus=null; return; }
+  if (accountsRequest && !force) return;
+  const request=accountsRequest={};
+  const note=byId('chatAccountNote');
+  if (!accountStatus){ note.hidden=false; note.textContent='檢查各家登入狀態中…'; }
+  const ctrl=new AbortController(), timer=setTimeout(()=>ctrl.abort(),40000);
+  try{
+    const response=await fetch('/api/accounts'+(force?'?refresh=1':''),{cache:'no-store',signal:ctrl.signal});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data=await response.json();
+    if (request!==accountsRequest) return;
+    accountStatus=data;
+  }catch(error){
+    if (request===accountsRequest) accountStatus=null;   // 查不到就不擋，送出時伺服器還會再檢查一次
+  }finally{
+    clearTimeout(timer);
+    if (request===accountsRequest) accountsRequest=null;
+    if (chatPanel.open) renderChatModels();
+  }
+}
+function accountOf(id){
+  return (!demo && accountStatus && accountStatus[id]) || null;
+}
+function renderAccountNote(){
+  const note=byId('chatAccountNote');
+  if (demo || !accountStatus){ if (!accountsRequest) note.hidden=true; return; }
+  const items=CLOUD_AGENTS.map(({id})=>accountStatus[id]).filter(a=>a && a.state!=='ok');
+  if (!items.length){ note.hidden=true; return; }
+  note.hidden=false;
+  const fmt=a=>esc(a.message).replace(/`([^`]+)`/g,'<code>$1</code>');
+  note.innerHTML=`<ul>${items.map(a=>`<li>${a.usable?'⚠':'⛔'} ${fmt(a)}</li>`).join('')}</ul>`
+    +`<span>沒有帳號的模型不用勾，其他模型照常合作。登入完成後</span><button type="button" id="recheckAccounts">重新檢查</button>`;
+  byId('recheckAccounts').onclick=()=>{ note.textContent='重新檢查中…'; refreshAccounts(true); };
+}
+
 function renderChatModels(){
   const focused=chatModels.contains(document.activeElement) ? document.activeElement.value : null;
   const scroll=chatModels.scrollTop;
@@ -1455,11 +1500,15 @@ function renderChatModels(){
   chatModels.innerHTML=models.map(({id,name,headroom})=>{
     const remaining=percent(headroom);
     const color=remaining===null?'off':remaining>=40?'work':remaining>=15?'think':'err';
-    const label=remaining===null?'剩餘額度未知':`剩餘 ${remaining}%`;
-    return `<label class="chat-chip" title="${label}"><input type="checkbox" value="${esc(id)}"
-      aria-label="${esc(name)} · ${label}" ${pickedModels.has(id)?'checked':''} ${id==='claude'?'disabled':''}>
-      ${esc(name)}${meter(remaining,color)}${remaining===null?'<small aria-hidden="true">?</small>':''}</label>`;
+    const acct=accountOf(id), blocked=!!acct && !acct.usable;
+    const tag=blocked?(acct.state==='missing'?'未安裝':'未登入'):'';
+    const label=blocked?acct.message:remaining===null?'剩餘額度未知':`剩餘 ${remaining}%`;
+    // 沒裝 / 沒登入：不能勾（但保留使用者原本的選擇，登入後自動恢復）
+    return `<label class="chat-chip${blocked?' unavailable':''}" title="${esc(label)}"><input type="checkbox" value="${esc(id)}"
+      aria-label="${esc(name)} · ${esc(label)}" ${pickedModels.has(id)&&!blocked?'checked':''} ${id==='claude'||blocked?'disabled':''}>
+      ${esc(name)}${blocked?`<small class="acct-tag">${tag}</small>`:meter(remaining,color)+(remaining===null?'<small aria-hidden="true">?</small>':'')}</label>`;
   }).join('');
+  renderAccountNote();
   byId('chatLocalNote').hidden=!roster || !!roster.local?.participates;
   if (focused) [...chatModels.querySelectorAll('input')].find(el=>el.value===focused)?.focus({preventScroll:true});
   chatModels.scrollTop=scroll;
@@ -1481,15 +1530,17 @@ function updateChatBadges(){
 function updateChatControls(){
   updateChatBadges();
   const enough=chatModelsSelected().length>=2;
-  chatSend.disabled=!!chatRun || !enough || !chatInput.value.trim();
+  const claudeAcct=accountOf('claude'), claudeBlocked=!!claudeAcct && !claudeAcct.usable;
+  chatSend.disabled=!!chatRun || !enough || claudeBlocked || !chatInput.value.trim();
   chatStop.hidden=!chatRun;
   chatStop.disabled=!!chatRun && (!chatRun.fake && !chatRun.id || chatRun.stopping);
   byId('newChat').disabled=!!chatRun;
   byId('openCliBtn').disabled=demo;
   byId('openCliBtn').title=demo?'示範模式沒有真的 Claude Code 對話':'開終端機，用 Claude Code 介面看／接續這段對話（沒有對話時列出所有辦公室對話）';
   const hint=byId('chatHint');
-  hint.hidden=enough;
-  hint.textContent=enough?'':'至少選一個 Claude 以外的模型';
+  hint.hidden=enough && !claudeBlocked;
+  hint.textContent=claudeBlocked?'對話框需要 Claude Code 當指揮：'+claudeAcct.message.replace(/`/g,'')
+    :enough?'':'至少選一個 Claude 以外的模型（沒有其他帳號的話，可以到 ⚙ 新增免費的本地 Ollama 模型）';
   byId('modeNote').textContent=modeNotes[chatMode];
   modeButtons.forEach(button=>{
     const selected=button.dataset.mode===chatMode;
@@ -1840,6 +1891,7 @@ byId('chatBtn').onclick=byId('miniChatBtn').onclick=()=>{
   renderChatModels();
   renderTranscript();
   refreshRoster();
+  refreshAccounts();
 };
 byId('quotaBtn').onclick=byId('miniQuotaBtn').onclick=()=>{
   quotaPanel.showModal();

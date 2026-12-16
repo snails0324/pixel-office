@@ -30,6 +30,7 @@ os.environ['OFFICE_CONFIG'] = str(OFFICE_CONFIG)       # 給 roster.py 與 claud
 
 sys.path.insert(0, HERE)
 sys.path.insert(0, SCRIPTS)
+import accounts  # noqa: E402
 import chat_bridge  # noqa: E402
 try:
     import roster  # noqa: E402
@@ -70,6 +71,11 @@ def start_chat(data):
             raise ApiError(400, f'未知的模型 {m}')
     if not cloud and not locals_:
         raise ApiError(400, '至少選一個 Claude 以外的模型')
+    # 沒安裝或確定沒登入的模型，送出前就擋下，不要等 Claude 呼叫失敗才發現
+    status = accounts.check_all()
+    for family in ['claude', *cloud]:
+        if not status[family]['usable']:
+            raise ApiError(400, status[family]['message'])
     sid = data.get('session_id')
     if sid is not None and not (isinstance(sid, str) and re.fullmatch(r'[0-9a-fA-F-]{8,64}', sid)):
         raise ApiError(400, 'session_id 格式不對')
@@ -1320,6 +1326,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, roster_snapshot())
             if path == '/api/health':
                 return self._json(200, health())
+            if path == '/api/accounts':
+                refresh = parse_qs(urlsplit(self.path).query).get('refresh') == ['1']
+                return self._json(200, accounts.check_all(force=refresh))
             chat_poll = re.fullmatch(r'/api/chat/([0-9a-f]{12})', path)
             if chat_poll:
                 q = parse_qs(urlsplit(self.path).query)

@@ -25,6 +25,7 @@ float_office.py：啟動（或沿用）伺服器 → 開 app 視窗 → Windows 
 |---|---|
 | `app/office_server.py` | 所有 API；把各 CLI 的紀錄檔解析成「工作中 / 思考中 / 閒置 / 完成」狀態與人話描述。解析結果依檔案 stat 快取 |
 | `app/chat_bridge.py` | 每則訊息啟動一個 `claude -p` 子程序，附加系統提示要求走多模型分工；以 `--resume` 延續對話；同時只跑一個 |
+| `app/accounts.py` | 用 `claude auth status`、`codex login status`、`agy usage` 的結束碼判斷是否登入（不讀帳號資料）；伺服器與 install.py 共用 |
 | `app/float_office.py` | 跨平台啟動器；Windows 用 Win32 API 置頂與透明度 |
 | `app/pixel_office.html` | 單檔前端，Canvas 320×200、30fps 上限、背景離屏快取；`?mini=1` 迷你版、`?demo=1` 示範資料 |
 | `orchestration/` | Claude Code skill：分工規則（SKILL.md）、`roster.py` 額度與強項、`local.py` 只准用已啟用的 Ollama 模型、`ledger.py` 帳本摘要 |
@@ -39,6 +40,7 @@ float_office.py：啟動（或沿用）伺服器 → 開 app 視窗 → Windows 
 | GET | `/api/roster` | 各家額度、強項、分工建議 |
 | GET | `/api/models` | 可選模型、目前預設、本地同事、Ollama 狀態 |
 | GET | `/api/health` | 哪些 CLI 找得到、設定檔位置 |
+| GET | `/api/accounts[?refresh=1]` | 各家 CLI 安裝 / 登入狀態（`ok` `missing` `logged_out` `unknown`，快取 60 秒） |
 | GET | `/api/lifecycle` | 完整頁 / 對話 / 本地任務是否仍在使用（給啟動器判斷能否關伺服器） |
 | POST | `/api/switch` | 切換 Codex / Claude 預設模型（先備份） |
 | POST | `/api/local/add` `remove` `switch` | 管理本地同事 |
@@ -54,7 +56,7 @@ float_office.py：啟動（或沿用）伺服器 → 開 app 視窗 → Windows 
 
 ## 對話框如何強制多模型
 
-1. 伺服器檢查勾選的模型（至少一個 Claude 以外的模型；本地模型必須已啟用）。
+1. 伺服器檢查勾選的模型（至少一個 Claude 以外的模型；本地模型必須已啟用；`app/accounts.py` 確認 Claude 與被選的雲端模型已安裝、未被確認為登出——無法確認時不擋）。
 2. `chat_bridge` 把 `orchestration/scripts/*.py` 複製到工作資料夾的 `.office_tools/`，避免路徑含空白或使用者名稱。
 3. 以 `--append-system-prompt` 規定：先跑 roster、只能用被選的模型、其他模型必須真的被呼叫、附分工表（對抗模式另附爭點裁決表）。
 4. `--allowedTools` 只放行讀寫檔、`codex exec`、`agy`、`.office_tools` 下的腳本等，不允許任意 shell。

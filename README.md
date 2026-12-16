@@ -58,6 +58,21 @@ python install.py
 
 沒有任何模型 CLI 也可以先看看：開 <http://127.0.0.1:8765/?demo=1>，或在頁面上按「示範模式」。
 
+### 只有部分帳號？
+
+不需要三家都有。登入要本人在瀏覽器完成，程式不會代登；`install.py` 偵測到「已安裝但沒登入」時會問你要不要現在登入，答應就幫你開登入頁。
+
+| 你有的 | 能用的功能 |
+|---|---|
+| 只有 Claude（Pro / Max） | 像素畫面、額度、對話框（搭配本地 Ollama 模型當第二位成員） |
+| Claude + ChatGPT（Plus / Pro） | 再加上 Codex 寫程式、產圖、第二意見 |
+| Claude + Google 帳號 | 再加上 Gemini 研究、即時資料、長文件 |
+| 沒有 Claude | 像素畫面、額度、本地模型派工都能用；對話框需要 Claude Code 當指揮，無法使用 |
+| 什麼都沒有 | `?demo=1` 示範模式 |
+
+對話框打開時會檢查每一家：沒安裝或沒登入的模型會變灰、不能勾選，並顯示要執行的指令（例如 `codex login`）；
+登入完按「重新檢查」就能用。各家登入指令：`claude auth login`、`codex login`、`agy login`。
+
 ### 第一次上手
 
 1. 迷你視窗左上「🌐 完整頁」打開大畫面；點小人看它的詳細狀態。
@@ -101,6 +116,7 @@ python install.py
 ```
 app/
   office_server.py    本機 HTTP 伺服器：讀狀態、額度、本地任務、設定 API
+  accounts.py         各家 CLI 安裝 / 登入狀態檢查
   chat_bridge.py      對話框 ↔ Claude Code 無頭模式（claude -p --output-format stream-json）
   float_office.py     浮動視窗啟動器（Windows 置頂；macOS/Linux 一般視窗）
   pixel_office.html   前端：320×200 像素場景 + 面板，單一檔案、無外部相依
@@ -128,6 +144,7 @@ python -m unittest discover -s tests
 |---|---|
 | 連接埠被占用 | `start.bat --port 8766`，或先關掉舊的辦公室 |
 | 對話框顯示「找不到 claude 指令」 | 安裝 Claude Code，並確認終端機能執行 `claude` |
+| 對話框裡某個模型是灰的 | 滑鼠移上去看原因；依提示安裝或登入後按「重新檢查」 |
 | Codex / Gemini 一直是閒置 | 確認 `codex login status`、`agy` 可以執行；它們要真的跑過才有紀錄 |
 | 本地模型加不進去 | 先開 Ollama，並至少 `ollama pull` 一個聊天模型 |
 | 關掉迷你視窗後伺服器還在 | 完整頁或對話還在使用時會繼續跑；都沒在用約 1 分鐘後自動結束 |

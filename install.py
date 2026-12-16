@@ -3,6 +3,7 @@
   python install.py            互動式：檢查環境 → 建立設定檔 → 詢問要不要安裝 skill / 桌面捷徑
   python install.py --check    只檢查，不寫任何檔案
   python install.py --yes      全部用預設、不詢問（建立設定檔 + 安裝 skill，Windows 另建桌面捷徑）
+  沒登入的模型（Claude Code / Codex / Gemini）會詢問要不要現在登入；--no-login 跳過
   其他選項：--skill / --no-skill   --shortcut / --no-shortcut
 
 會寫入的位置（寫之前一律先備份）：
@@ -74,27 +75,21 @@ def check():
         '' if port_free else '若不是辦公室，啟動時加 --port 8766')
 
     print('\n== 模型 CLI（裝幾個用幾個，至少要有 Claude Code 才能用對話框）==')
+    sys.path.insert(0, str(REPO / 'app'))
+    import accounts
+    status = accounts.check_all(force=True)
     tools = {}
-    exe = shutil.which('claude')
-    tools['claude'] = bool(exe)
-    if exe:
-        code, out = run([exe, '--version'])
-        say(OK, f'Claude Code  {first_line(out)}', '第一次用請先在終端機執行 `claude` 並登入（訂閱帳號）')
-    else:
-        say(WARN, 'Claude Code 未安裝 → 對話框無法使用，像素畫面仍可看',
-            '安裝：https://claude.com/claude-code  （npm install -g @anthropic-ai/claude-code）')
-    exe = shutil.which('codex')
-    tools['codex'] = bool(exe)
-    if exe:
-        code, out = run([exe, 'login', 'status'])
-        say(OK if code == 0 else WARN, f'Codex CLI  {first_line(out) or "已安裝"}',
-            '' if code == 0 else '請執行 `codex login`，用 ChatGPT 帳號登入（不要用 API key）')
-    else:
-        say(WARN, 'Codex CLI 未安裝（選用）', '安裝：npm install -g @openai/codex ，再執行 `codex login`')
-    exe = shutil.which('agy')
-    tools['agy'] = bool(exe)
-    say(OK if exe else WARN, 'Gemini（Antigravity CLI `agy`）' + ('' if exe else ' 未安裝（選用）'),
-        '' if exe else '安裝 Google Antigravity 並登入後，`agy` 指令要能在終端機執行')
+    for family, info in status.items():
+        tools[family] = info['state']
+        optional = '' if family == 'claude' else '（選用）'
+        if info['state'] == 'ok':
+            say(OK, f"{info['name']}：已安裝、已登入")
+        elif info['state'] == 'missing':
+            say(WARN, f"{info['name']} 未安裝{optional}" + (' → 對話框無法使用，像素畫面仍可看' if family == 'claude' else ''),
+                '安裝：' + accounts.INFO[family]['install'])
+        else:
+            say(WARN, info['message'].replace('`', ''), '帳號：' + accounts.INFO[family]['signup'])
+    say(OK, '沒有的帳號不用管：像素畫面照常顯示，對話框裡沒登入的模型會變灰、不能勾選')
     exe = shutil.which('ollama')
     tools['ollama'] = bool(exe)
     online = False
@@ -112,7 +107,6 @@ def check():
         say(WARN, 'Ollama 未安裝（選用，本地免費模型）', '安裝：https://ollama.com ，例如 `ollama pull qwen3:8b`')
 
     print('\n== 視窗 ==')
-    sys.path.insert(0, str(REPO / 'app'))
     try:
         import float_office
         browser = float_office.find_browser() if IS_WINDOWS else float_office.find_browser_posix()
@@ -192,6 +186,30 @@ def make_shortcut():
     say(OK if code == 0 else WARN, '已在桌面建立「像素辦公室」捷徑' if code == 0 else f'建立捷徑失敗：{first_line(out)}')
 
 
+def offer_logins(tools, a):
+    """已安裝但沒登入的 CLI：問使用者要不要現在登入（會開瀏覽器，由本人完成登入）。"""
+    pending = [f for f, state in tools.items() if state in ('logged_out', 'unknown')]
+    if not pending or a.no_login:
+        return
+    import accounts
+    print('\n== 登入 ==')
+    for family in pending:
+        info = accounts.INFO[family]
+        if a.yes or not sys.stdin.isatty():
+            say(WARN, f"{info['name']} 尚未確認登入，之後請自己執行：{info['login']}")
+            continue
+        if not ask(f"{info['name']} 尚未登入，現在登入嗎？（會開瀏覽器）", True):
+            say(WARN, f"略過，之後可執行：{info['login']}")
+            continue
+        exe = shutil.which(info['exe'])
+        try:
+            subprocess.call([exe, *info['login'].split()[1:]])
+        except (OSError, KeyboardInterrupt):
+            pass
+        done = accounts.check_one(family)['state'] == 'ok'
+        say(OK if done else WARN, f"{info['name']}：" + ('登入完成' if done else f"還沒登入成功，之後可再執行 {info['login']}"))
+
+
 def ask(question, default):
     hint = 'Y/n' if default else 'y/N'
     try:
@@ -214,6 +232,7 @@ def main():
     ap.add_argument('--no-skill', dest='skill', action='store_false')
     ap.add_argument('--shortcut', dest='shortcut', action='store_true', default=None, help='建立桌面捷徑（Windows）')
     ap.add_argument('--no-shortcut', dest='shortcut', action='store_false')
+    ap.add_argument('--no-login', action='store_true', help='不詢問登入')
     a = ap.parse_args()
 
     print('像素辦公室 — 環境檢查')
@@ -236,14 +255,16 @@ def main():
         if shortcut:
             make_shortcut()
 
+    offer_logins(tools, a)
+
     print('\n== 完成，下一步 ==')
     if IS_WINDOWS:
         print('  • 雙擊 start.bat（或桌面捷徑）開浮動辦公室')
     else:
         print('  • 執行 ./start.sh 開浮動辦公室')
     print('  • 或 python app/office_server.py，再用瀏覽器開 http://127.0.0.1:8765')
-    if not tools.get('claude'):
-        print('  • 想用對話框：先安裝並登入 Claude Code')
+    if tools.get('claude') != 'ok':
+        print('  • 想用對話框：先安裝並登入 Claude Code（claude auth login）')
     print('  • 其他設定：README.md 的「設定」一節')
     return 0
 
