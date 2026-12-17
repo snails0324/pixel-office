@@ -755,6 +755,23 @@ let banterOn = true;
 try { banterOn = localStorage.getItem('po-banter')!=='off'; } catch(e){}
 let banterBusy = false, banterNext = performance.now() + 6000;
 const pick = arr => arr[Math.random()*arr.length|0];
+// 卡片上的模型：工作中顯示正在用的；閒置時若「設定的預設」和「上次實際用的」不同，兩個都列出來
+// （例如 orchestration 用 -Model 指定了別的模型，或剛在 ⚙ 換了預設）
+function modelDefault(a){
+  const m=roster?.[a.id]?.default_model;
+  return a.kind!=='local' && m && !m.startsWith('（') ? m : '';
+}
+function modelDiffers(a,d){
+  const def=modelDefault(a), busy=['working','thinking'].includes(d.state);
+  return !busy && def && d.model && def!==d.model;
+}
+function modelLine(a,d){
+  if (!modelDiffers(a,d)) return esc(d.model||modelDefault(a)||'—');
+  return `預設 ${esc(modelDefault(a))} <small>（上次用 ${esc(d.model)}）</small>`;
+}
+function modelTitle(a,d){
+  return modelDiffers(a,d) ? ` title="新對話會用預設模型；上次那個工作是指定 ${esc(d.model)} 跑的"` : '';
+}
 function hr(id){ const r=roster?.[id]?.headroom; return typeof r==='number' ? Math.round(r) : null; }
 function banterScripts(A, B){
   const a=A.a.name, b=B.a.name, sa=A.data.state, sb=B.data.state, h=new Date().getHours();
@@ -901,7 +918,7 @@ function renderCards(){
     }
     return `<div class="card ${sel?'sel':''} ${local?'local':''}" style="--c:${color}" data-id="${a.id}"${local?` role="button" tabindex="0" aria-expanded="${sel}" aria-controls="taskBox"`:''}>
       <div class="top"><span class="sw"></span><span class="nm">${esc(a.name)}</span>${pill}</div>
-      <div class="model">${esc(d.model||'—')}${d.project?' · 📁 '+esc(d.project):''}</div>
+      <div class="model"${modelTitle(a,d)}>${modelLine(a,d)}${d.project?' · 📁 '+esc(d.project):''}</div>
       <div class="row" title="${esc(d.task_full||d.task||'')}"><span class="k">任務</span>${esc(d.task||'—')}</div>
       <div class="row"><span class="k">現在</span>${esc(d.detail||'—')}</div>
       <div class="meta">${local?'':headroomBadge(a.id)}<span>tokens ${fmtTok(d.tokens)}</span>${local?`<span>${d.answer?'查看回答／任務':'派任務'}</span>`:`<span>進行中對話 ${d.sessions??0}</span>`}<span>更新 ${ago(d.updated)}</span></div>
@@ -1299,7 +1316,7 @@ async function updateSettings(path,data,id){
     if (path==='/api/local/add') byId('localName').value='';
     toast(path==='/api/switch' ? `已套用 ${result.current||defaultClaude} · ${result.backup?'備份 '+result.backup:'已建立設定檔'}`
       : path==='/api/local/add'?'已新增本地同事':path==='/api/local/remove'?'已移除本地同事':'已切換本地模型');
-    await Promise.all([refreshState(),settings.open?loadSettings(id,true):null]);
+    await Promise.all([refreshState(),settings.open?loadSettings(id,true):null,path==='/api/switch'?refreshRoster(true):null]);
   }catch(error){
     toast(error.message);
   }finally{

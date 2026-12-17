@@ -977,6 +977,8 @@ def switch_default(data):
                    if re.fullmatch(r'\d{8}-\d{6}', item.name.rsplit('.bak-office-', 1)[-1])]
         for old in sorted(backups, key=lambda item: (item.stat().st_mtime_ns, item.name), reverse=True)[5:]:
             old.unlink()
+    with _roster_cache_lock:   # 卡片上的「預設模型」要馬上更新
+        _roster_cache['t'] = 0.0
     return {'ok': True, 'current': model, 'backup': str(backup) if backup else None}
 
 
