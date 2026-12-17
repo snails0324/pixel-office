@@ -43,16 +43,17 @@ _roster_cache_lock = threading.Lock()
 _probe_lock = threading.Lock()
 
 
-def _probe_claude_in_background():
-    """Claude 即時用量探測要 2–5 秒：放背景跑，完成後讓額度快取失效。"""
+def _probe_usage_in_background():
+    """Codex / Claude 即時用量讀取要幾秒：放背景跑，完成後讓額度快取失效。"""
     if not _probe_lock.acquire(blocking=False):
         return
     def fetched():
-        return (roster._load_json(roster.USAGE_CACHE) or {}).get('fetched')
+        return [(roster._load_json(p) or {}).get('fetched') for p in (roster.USAGE_CACHE, roster.CODEX_CACHE)]
 
     def work():
         try:
             before = fetched()
+            roster.codex_quota(live=True)    # 免費查詢（不呼叫模型），到期才會真的查
             roster.claude_quota(live=True)   # 到期才會真的探測
             if fetched() != before:          # 有新資料才讓額度快取失效
                 with _roster_cache_lock:
@@ -61,7 +62,7 @@ def _probe_claude_in_background():
             pass
         finally:
             _probe_lock.release()
-    threading.Thread(target=work, name='claude-usage-probe', daemon=True).start()
+    threading.Thread(target=work, name='usage-probe', daemon=True).start()
 
 
 def roster_snapshot():
@@ -70,7 +71,7 @@ def roster_snapshot():
     with _roster_cache_lock:
         if time.time() - _roster_cache['t'] > 10 or _roster_cache['v'] is None:
             _roster_cache.update(v=roster.build(live=False), t=time.time())
-            _probe_claude_in_background()
+            _probe_usage_in_background()
         return _roster_cache['v']
 
 
@@ -626,18 +627,23 @@ def gemini_state(ledger):
     log_facts = file_facts('gemini_log', log, parse_gemini_log)
     if log_facts is None:
         return st
-    mt, last_line = log_facts
-    st['updated'] = dt.datetime.fromtimestamp(mt, dt.timezone.utc).isoformat()
+    mt, last_line, real_work = log_facts
+    # 辦公室自己每分鐘跑 `agy usage` 讀額度也會寫 cli.log；只有日誌裡出現真的對話請求才算 Gemini 在工作
+    if not real_work:
+        mt = 0
+    st['updated'] = dt.datetime.fromtimestamp(mt, dt.timezone.utc).isoformat() if mt else None
     meta = os.path.join(root, 'cache', 'conversation_metadata.json')
     st.update(file_facts('gemini_meta', meta, parse_gemini_meta) or {})
     # 對話資料庫 / 日誌的最新寫入時間 → 是否正在工作
     dbs = recent_files(glob.glob(os.path.join(root, 'conversations', '*.db*')))
     newest = max(mt, dbs[0][0]) if dbs else mt
+    if dbs and not st['updated']:
+        st['updated'] = dt.datetime.fromtimestamp(dbs[0][0], dt.timezone.utc).isoformat()
     age = time.time() - newest
     if age < 25:
         st['state'] = 'working'
         if 'streamGenerateContent' in last_line: st['detail'] = '生成回答中…'
-        elif 'loadCodeAssist' in last_line or 'SEND_USER' in last_line: st['detail'] = '接到新任務，準備中'
+        elif 'SEND_USER' in last_line: st['detail'] = '接到新任務，準備中'
         else: st['detail'] = '工作中…'
         st['sessions'] = 1
     elif age < 70:
@@ -647,12 +653,19 @@ def gemini_state(ledger):
     return st
 
 
+# 只有真的對話才會出現（`agy usage` 也會有 loadCodeAssist，所以不能算）
+GEMINI_WORK_MARKERS = ('streamGenerateContent', 'SEND_USER')
+
+
 def parse_gemini_log(path, info):
+    # 每次執行 agy 都會重寫 cli.log（約十幾 KB）
     with open(path, 'rb') as fh:
         fh.seek(0, 2)
-        fh.seek(max(0, fh.tell() - 4096))
-        lines = fh.read().decode('utf-8', 'replace').strip().splitlines()
-    return info.st_mtime, lines[-1] if lines else ''
+        fh.seek(max(0, fh.tell() - 65536))
+        text = fh.read().decode('utf-8', 'replace').strip()
+    lines = text.splitlines()
+    real_work = any(k in text for k in GEMINI_WORK_MARKERS)
+    return info.st_mtime, lines[-1] if lines else '', real_work
 
 
 def parse_gemini_meta(path, _info):

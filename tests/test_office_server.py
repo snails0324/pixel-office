@@ -422,6 +422,16 @@ class OfficeTests(unittest.TestCase):
                 self.assertEqual(self.office.read_ledger(), [{'recent': True}] * 40)
                 read.assert_called_once_with(16 * 1024)
 
+    def test_gemini_usage_check_alone_is_not_work(self):
+        # 辦公室每分鐘跑 `agy usage` 也會重寫 cli.log；那不能讓 Gemini 一直被當成在工作
+        log = self.write_home('.gemini/antigravity-cli/cli.log', b'loadCodeAssist\nCLI store manager shutting down\n')
+        now = time.time()
+        os.utime(log, (now, now))
+        self.assertEqual(self.office.gemini_state([])['state'], 'idle')
+        log.write_bytes(b'SEND_USER\nstreamGenerateContent\n')
+        os.utime(log, (now + 1, now + 1))
+        self.assertEqual(self.office.gemini_state([])['state'], 'working')
+
     def test_cloud_file_cache_reuses_facts_and_expires_states(self):
         timestamp = self.office.now_utc()
         now = timestamp.timestamp()

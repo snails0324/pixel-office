@@ -4,7 +4,8 @@
 資料來源（全部唯讀）:
   Claude : 即時探測（claude -p 的 rate_limit_event，約 1k token、每 10 分鐘最多一次）
            → 快取在 ~/.claude/orchestration/claude_usage.json；拿不到才退回 ~/.claude.json 的舊快取
-  Codex  : ~/.codex/sessions/**/rollout-*.jsonl 最新的 rate_limits；~/.codex/config.toml 的 model
+  Codex  : 即時查詢（codex app-server 的 account/rateLimits/read，不呼叫模型、不花額度，每 10 分鐘最多一次）
+           → 快取在 ~/.claude/orchestration/codex_usage.json；也比對 ~/.codex/sessions 最新的 rate_limits，取較新的
   Gemini : `agy usage --json`（5 小時 / 每週剩餘比例）；讀不到才退回 ledger 推估
   本地   : ~/.claude/orchestration/office_config.json 的 local_agents（像素辦公室裡「新增本地模型」選的）
            + Ollama http://127.0.0.1:11434 是否在線
@@ -50,12 +51,41 @@ USAGE_CACHE = os.path.join(ORCH, 'claude_usage.json')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
 
 
-def _probe_minutes():
-    """office_config.json 的 claude_usage_probe_minutes（預設 10；0 = 不探測）。"""
+CODEX_CACHE = os.path.join(ORCH, 'codex_usage.json')
+CODEX_MAX_MINUTES = 180   # Codex 查詢免費：設定再大也至少每 3 小時更新一次
+
+
+def _probe_minutes(key='claude_usage_probe_minutes'):
+    """office_config.json 的 *_usage_probe_minutes（預設 10；0 = 不探測）。"""
     if os.environ.get('OFFICE_NO_PROBE'):
         return 0
-    v = (_load_json(CONFIG) or {}).get('claude_usage_probe_minutes', 10)
+    v = (_load_json(CONFIG) or {}).get(key, 10)
     return v if isinstance(v, (int, float)) and v >= 0 else 10
+
+
+def _due(cache_path, minutes):
+    """快取過期、且距離上次嘗試也超過間隔 → 記下嘗試時間並回傳 True（失敗也不會一直重試）。"""
+    if not minutes:
+        return False
+    age = time.time() - ((_load_json(cache_path) or {}).get('fetched') or 0)
+    last_try = (_load_json(cache_path + '.try') or {}).get('t', 0)
+    if age <= minutes * 60 or time.time() - last_try <= minutes * 60:
+        return False
+    try:
+        os.makedirs(ORCH, exist_ok=True)
+        with open(cache_path + '.try', 'w', encoding='utf-8') as f:
+            json.dump({'t': time.time()}, f)
+    except OSError:
+        pass
+    return True
+
+
+def _write_cache(path, rec):
+    os.makedirs(ORCH, exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(rec, f)
+    os.replace(tmp, path)
 
 
 def save_claude_usage(info):
@@ -68,11 +98,7 @@ def save_claude_usage(info):
             rec[key] = {'pct': round(w['utilization'] * 100, 1), 'resets': w.get('resetsAt')}
     if len(rec) == 1:
         return False
-    os.makedirs(ORCH, exist_ok=True)
-    tmp = USAGE_CACHE + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(rec, f)
-    os.replace(tmp, USAGE_CACHE)
+    _write_cache(USAGE_CACHE, rec)
     return True
 
 
@@ -110,20 +136,9 @@ def claude_quota(live=True):
     out = {}
     cache = _load_json(USAGE_CACHE) or {}
     age = time.time() - (cache.get('fetched') or 0)
-    minutes = _probe_minutes() if live else 0
-    if minutes and age > minutes * 60:
-        # 先記下嘗試時間：探測失敗也不會每次都重試
-        last_try = (_load_json(USAGE_CACHE + '.try') or {}).get('t', 0)
-        if time.time() - last_try > minutes * 60:
-            try:
-                os.makedirs(ORCH, exist_ok=True)
-                with open(USAGE_CACHE + '.try', 'w', encoding='utf-8') as f:
-                    json.dump({'t': time.time()}, f)
-            except OSError:
-                pass
-            if probe_claude_usage():
-                cache = _load_json(USAGE_CACHE) or {}
-                age = time.time() - (cache.get('fetched') or 0)
+    if live and _due(USAGE_CACHE, _probe_minutes()) and probe_claude_usage():
+        cache = _load_json(USAGE_CACHE) or {}
+        age = time.time() - (cache.get('fetched') or 0)
     if cache.get('fetched'):
         out['source'] = f'即時讀取（{int(age // 60)} 分鐘前）'
         for key, label in (('five_hour', '5h'), ('seven_day', 'week')):
@@ -150,10 +165,61 @@ def claude_quota(live=True):
     return out
 
 
-def codex_quota():
-    out = {'source': '~/.codex/sessions 最新 rate_limits'}
+def save_codex_usage(rl):
+    """account/rateLimits/read 的 rateLimits → 快取（只存百分比與重置時間，不存帳號資料）。"""
+    rec = {'fetched': time.time(), 'plan': (rl or {}).get('planType')}
+    for key in ('primary', 'secondary'):
+        w = (rl or {}).get(key) or {}
+        if isinstance(w.get('usedPercent'), (int, float)):
+            rec[key] = {'pct': float(w['usedPercent']), 'resets': w.get('resetsAt')}
+    if 'primary' not in rec and 'secondary' not in rec:
+        return False
+    _write_cache(CODEX_CACHE, rec)
+    return True
+
+
+def probe_codex_usage(timeout=30):
+    """問 codex app-server（JSON-RPC over stdio）目前的額度。不呼叫模型，不花額度，約 2 秒。"""
+    exe = shutil.which('codex')
+    if not exe:
+        return False
+    try:
+        proc = subprocess.Popen([exe, 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace',
+                                creationflags=NO_WINDOW)
+    except OSError:
+        return False
+    import threading
+    killer = threading.Timer(timeout, proc.kill)
+    killer.start()
+    try:
+        def send(o):
+            proc.stdin.write(json.dumps(o) + '\n'); proc.stdin.flush()
+        send({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+              'params': {'clientInfo': {'name': 'pixel-office', 'version': '1'}}})
+        send({'jsonrpc': '2.0', 'method': 'initialized'})
+        send({'jsonrpc': '2.0', 'id': 2, 'method': 'account/rateLimits/read'})
+        for line in proc.stdout:
+            try:
+                j = json.loads(line)
+            except ValueError:
+                continue
+            if j.get('id') == 2:
+                return save_codex_usage((j.get('result') or {}).get('rateLimits'))
+        return False
+    except (OSError, ValueError):
+        return False
+    finally:
+        killer.cancel()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _codex_session_limits():
+    """~/.codex/sessions 最新一筆 rate_limits → (epoch 秒, rate_limits) 或 None。"""
     files = sorted(glob.glob(os.path.join(HOME, '.codex', 'sessions', '*', '*', '*', 'rollout-*.jsonl')), key=os.path.getmtime)
-    best = None
     for f in reversed(files[-6:]):
         try:
             with open(f, 'rb') as fh:
@@ -170,21 +236,44 @@ def codex_quota():
                 continue
             rl = (j.get('payload') or {}).get('rate_limits')
             if rl:
-                best = (j.get('timestamp', ''), rl); break
-        if best:
-            break
-    now = dt.datetime.now().timestamp()
-    if best:
-        rl = best[1]
-        for key, label in (('primary', '5h'), ('secondary', 'week')):
-            w = dict(rl.get(key) or {})
-            ra = w.get('resets_at')
-            if ra and ra <= now:
-                w['used_percent'] = 0.0; ra = None
-            out[label] = w.get('used_percent')
-            out[label + '_resets'] = dt.datetime.fromtimestamp(ra).strftime('%m-%d %H:%M') if ra else None
-        out['plan'] = rl.get('plan_type')
-        out['as_of'] = best[0]
+                try:
+                    t = dt.datetime.fromisoformat(str(j.get('timestamp')).replace('Z', '+00:00')).timestamp()
+                except ValueError:
+                    t = os.path.getmtime(f)
+                return t, rl
+    return None
+
+
+def codex_quota(live=True):
+    out = {}
+    minutes = min(_probe_minutes('codex_usage_probe_minutes'), CODEX_MAX_MINUTES)   # 0 = 不查
+    if live and _due(CODEX_CACHE, minutes):
+        probe_codex_usage()
+    cache = _load_json(CODEX_CACHE) or {}
+    windows, fetched = {}, cache.get('fetched') or 0
+    for key in ('primary', 'secondary'):
+        if cache.get(key):
+            windows[key] = (cache[key].get('pct'), cache[key].get('resets'))
+    plan = cache.get('plan')
+    sess = _codex_session_limits()
+    if sess and sess[0] > fetched:   # Codex 剛跑過：工作階段紀錄比快取新
+        fetched, rl = sess
+        windows = {k: ((rl.get(k) or {}).get('used_percent'), (rl.get(k) or {}).get('resets_at'))
+                   for k in ('primary', 'secondary')}
+        plan = rl.get('plan_type')
+    if fetched:
+        mins = int((time.time() - fetched) // 60)
+        out['source'] = f'即時讀取（{mins} 分鐘前）' if mins < 60 else f'即時讀取（{mins // 60} 小時前）'
+        out['as_of'] = _epoch_label(fetched)
+    else:
+        out['source'] = '尚未讀取（找不到 codex）'
+    for key, label in (('primary', '5h'), ('secondary', 'week')):
+        pct, resets = windows.get(key, (None, None))
+        if isinstance(resets, (int, float)) and resets <= time.time():
+            pct, resets = None, None    # 視窗已重置：新視窗用了多少要重新讀，不能當 0%
+        out[label] = pct
+        out[label + '_resets'] = _epoch_label(resets) if resets else None
+    out['plan'] = plan
     cfg = os.path.join(HOME, '.codex', 'config.toml')
     try:
         for line in open(cfg, encoding='utf-8'):
@@ -312,7 +401,7 @@ def advice(r):
 
 
 def build(live=True):
-    r = {'claude': claude_quota(live), 'codex': codex_quota(), 'gemini': gemini_quota(), 'local': local_roster(),
+    r = {'claude': claude_quota(live), 'codex': codex_quota(live), 'gemini': gemini_quota(), 'local': local_roster(),
          'strengths': STRENGTHS, 'generated': dt.datetime.now().astimezone().isoformat(timespec='seconds')}
     for fam in ('claude', 'codex', 'gemini'):
         r[fam]['headroom'] = headroom(r[fam])

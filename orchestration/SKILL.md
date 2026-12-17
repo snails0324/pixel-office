@@ -19,8 +19,8 @@ python ~/.claude/skills/orchestration/scripts/roster.py --json   # machine-reada
 ```
 
 It prints, per family: used % of the 5-hour and weekly windows, headroom (100 − the tighter window), the default
-model, strengths/weaknesses and advice. Sources: Claude = `~/.claude.json` cache, Codex = newest `rate_limits` in
-`~/.codex/sessions`, Gemini = `agy usage --json`, local = `~/.claude/orchestration/office_config.json`.
+model, strengths/weaknesses and advice. Sources: Claude = live `claude -p` probe (~1k tokens, every 10 min), Codex = live
+`codex app-server` `account/rateLimits/read` (free, every 10 min; falls back to `~/.codex/sessions`), Gemini = `agy usage --json`, local = `~/.claude/orchestration/office_config.json`.
 
 **Allocation rule (quota × strength)**
 1. Pick the families whose strengths fit each piece.

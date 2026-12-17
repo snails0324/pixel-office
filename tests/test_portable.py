@@ -162,6 +162,41 @@ class PortableTests(unittest.TestCase):
         self.assertIsNone(q['5h'])            # 舊版會誤報成 0%
         self.assertIn('舊快取', q['source'])
 
+    # ---- Codex 即時用量 ----
+    def write_codex_session(self, ts, used, resets):
+        d = self.home / '.codex' / 'sessions' / '2026' / '12' / '17'
+        d.mkdir(parents=True, exist_ok=True)
+        line = {'timestamp': ts, 'payload': {'rate_limits': {
+            'primary': {'used_percent': used, 'resets_at': resets},
+            'secondary': {'used_percent': used, 'resets_at': resets}, 'plan_type': 'plus'}}}
+        (d / 'rollout-x.jsonl').write_text(json.dumps(line) + '\n', encoding='utf-8')
+
+    def test_codex_live_cache_beats_older_session_log(self):
+        roster = self.roster()
+        future = int(time.time()) + 3600
+        self.write_codex_session('2026-01-01T00:00:00Z', 46.0, future)
+        self.assertTrue(roster.save_codex_usage({'planType': 'plus',
+            'primary': {'usedPercent': 5, 'resetsAt': future}, 'secondary': {'usedPercent': 90, 'resetsAt': future}}))
+        q = roster.codex_quota(live=False)
+        self.assertEqual((q['5h'], q['week']), (5.0, 90.0))
+        self.assertIn('即時', q['source'])
+        self.assertFalse(roster.save_codex_usage({}))
+
+    def test_codex_newer_session_log_wins_and_reset_is_unknown(self):
+        roster = self.roster()
+        roster.save_codex_usage({'primary': {'usedPercent': 5, 'resetsAt': int(time.time()) + 3600}})
+        Path(roster.CODEX_CACHE).write_text(json.dumps({'fetched': 1, 'primary': {'pct': 5, 'resets': None}}),
+                                            encoding='utf-8')
+        self.write_codex_session('2099-01-01T00:00:00Z', 70.0, int(time.time()) - 60)
+        q = roster.codex_quota(live=False)
+        self.assertIsNone(q['5h'])            # 已重置的視窗不能當成 0%
+
+    def test_codex_probe_interval_capped_at_three_hours(self):
+        roster = self.roster()
+        self.config.write_text(json.dumps({'codex_usage_probe_minutes': 9999}), encoding='utf-8')
+        with patch.dict(os.environ, {'OFFICE_NO_PROBE': ''}):
+            self.assertEqual(min(roster._probe_minutes('codex_usage_probe_minutes'), roster.CODEX_MAX_MINUTES), 180)
+
     def test_chat_stream_updates_usage_for_free(self):
         seen = []
         self.chat.on_rate_limit = seen.append
