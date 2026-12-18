@@ -197,6 +197,34 @@ class PortableTests(unittest.TestCase):
         with patch.dict(os.environ, {'OFFICE_NO_PROBE': ''}):
             self.assertEqual(min(roster._probe_minutes('codex_usage_probe_minutes'), roster.CODEX_MAX_MINUTES), 180)
 
+    # ---- 停用 Codex ----
+    def test_disabling_codex_stops_reading_and_routing(self):
+        self.config.write_text(json.dumps({'workspace': '~/w'}), encoding='utf-8')
+        self.assertEqual(self.office.set_disabled({'model': 'codex', 'disabled': True})['disabled_models'], ['codex'])
+        saved = json.loads(self.config.read_text(encoding='utf-8'))
+        self.assertEqual(saved['workspace'], '~/w')            # 其他設定不動
+        roster = self.roster()
+        with patch.object(roster, 'codex_quota', side_effect=AssertionError('不該讀 Codex')):
+            r = roster.build(live=True)
+        self.assertTrue(r['codex']['disabled'])
+        self.assertIsNone(r['codex']['headroom'])
+        self.assertTrue(any('停用' in t for t in r['advice']))
+        with patch.object(self.office, 'codex_state', side_effect=AssertionError('不該讀 Codex')):
+            codex = next(a for a in self.office.cloud_snapshot()['agents'] if a['id'] == 'codex')
+        self.assertTrue(codex['disabled'])
+        with self.assertRaises(self.office.ApiError):
+            self.office.start_chat({'message': 'hi', 'models': ['codex']})
+        self.assertEqual(self.office.chat_settings()['codex_model'], '')
+        accounts = importlib.import_module('accounts')
+        with patch.object(accounts, 'check_one', side_effect=lambda f: {'state': 'ok', 'usable': True}) as one:
+            status = accounts.check_all(force=True, skip={'codex'})
+        self.assertEqual(status['codex']['state'], 'disabled')
+        self.assertNotIn('codex', [c.args[0] for c in one.call_args_list])
+        self.office.set_disabled({'model': 'codex', 'disabled': False})
+        self.assertEqual(self.office.disabled_models(), set())
+        with self.assertRaises(self.office.ApiError):
+            self.office.set_disabled({'model': 'claude', 'disabled': True})
+
     def test_chat_stream_updates_usage_for_free(self):
         seen = []
         self.chat.on_rate_limit = seen.append

@@ -1241,7 +1241,7 @@ function setOptions(select,choices,current,claude=false){
   }
   select.value=current;
 }
-function settingsRow({id,name,current,choices,readonly=false,local=false},draft){
+function settingsRow({id,name,current,choices,readonly=false,local=false,disabled=false},draft){
   const row=document.createElement('div');
   row.className='model-settings';
   const label=document.createElement('label'), select=document.createElement('select');
@@ -1250,8 +1250,9 @@ function settingsRow({id,name,current,choices,readonly=false,local=false},draft)
   actions.className='settings-actions';
   setOptions(select,choices,current,id==='claude');
   if (draft!=null && [...select.options].some(option=>option.value===draft)) select.value=draft;
-  select.disabled=readonly || !choices.length;
-  if (!readonly){
+  select.disabled=readonly || disabled || !choices.length;
+  if (disabled){ select.replaceChildren(new Option('已停用：辦公室不讀它，Claude 不派工作給它','')); }
+  if (!readonly && !disabled){
     const apply=document.createElement('button');
     apply.textContent='套用'; apply.disabled=select.disabled;
     apply.onclick=()=>{
@@ -1265,6 +1266,18 @@ function settingsRow({id,name,current,choices,readonly=false,local=false},draft)
       updateSettings(local?'/api/local/switch':'/api/switch',local?{id,model}:{agent:id,model},id);
     };
     actions.append(apply);
+  }
+  if (id==='codex' || id==='gemini'){
+    // 停用：辦公室不讀它的檔案 / 額度，對話框與 orchestration 都不派工作給它
+    const toggle=document.createElement('button');
+    toggle.textContent=disabled?'重新啟用':'停用';
+    toggle.onclick=()=>{
+      if (demo){ toast('示範模式不會改設定'); return; }
+      if (!disabled && !confirm(`停用 ${name}？
+辦公室不再讀它，對話框與 Claude 分工也不會再派工作給它。`)) return;
+      updateSettings('/api/disable',{model:id,disabled:!disabled},id);
+    };
+    actions.append(toggle);
   }
   if (local){
     const remove=document.createElement('button'); remove.textContent='移除';
@@ -1314,9 +1327,11 @@ async function updateSettings(path,data,id){
   try{
     const result=await api(path,data);
     if (path==='/api/local/add') byId('localName').value='';
-    toast(path==='/api/switch' ? `已套用 ${result.current||defaultClaude} · ${result.backup?'備份 '+result.backup:'已建立設定檔'}`
+    toast(path==='/api/disable' ? (data.disabled?'已停用':'已重新啟用')+' '+data.model
+      : path==='/api/switch' ? `已套用 ${result.current||defaultClaude} · ${result.backup?'備份 '+result.backup:'已建立設定檔'}`
       : path==='/api/local/add'?'已新增本地同事':path==='/api/local/remove'?'已移除本地同事':'已切換本地模型');
-    await Promise.all([refreshState(),settings.open?loadSettings(id,true):null,path==='/api/switch'?refreshRoster(true):null]);
+    await Promise.all([refreshState(),settings.open?loadSettings(id,true):null,['/api/switch','/api/disable'].includes(path)?refreshRoster(true):null,
+      path==='/api/disable'?refreshAccounts(true):null]);
   }catch(error){
     toast(error.message);
   }finally{
@@ -1518,7 +1533,7 @@ function renderChatModels(){
     const remaining=percent(headroom);
     const color=remaining===null?'off':remaining>=40?'work':remaining>=15?'think':'err';
     const acct=accountOf(id), blocked=!!acct && !acct.usable;
-    const tag=blocked?(acct.state==='missing'?'未安裝':'未登入'):'';
+    const tag=blocked?({missing:'未安裝',disabled:'已停用'}[acct.state]||'未登入'):'';
     const label=blocked?acct.message:remaining===null?'剩餘額度未知':`剩餘 ${remaining}%`;
     // 沒裝 / 沒登入：不能勾（但保留使用者原本的選擇，登入後自動恢復）
     return `<label class="chat-chip${blocked?' unavailable':''}" title="${esc(label)}"><input type="checkbox" value="${esc(id)}"

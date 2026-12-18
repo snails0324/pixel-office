@@ -381,9 +381,20 @@ def headroom(q):
     return round(min(vals), 1) if vals else None
 
 
+def disabled_models():
+    """office_config.json 的 disabled_models：使用者在像素辦公室關掉的雲端模型（不讀、不派工作）。"""
+    v = (_load_json(CONFIG) or {}).get('disabled_models') or []
+    return {m for m in v if m in ('codex', 'gemini')} if isinstance(v, list) else set()
+
+
 def advice(r):
     tips = []
+    for fam in ('codex', 'gemini'):
+        if r[fam].get('disabled'):
+            tips.append(f'{fam} 已被使用者停用 → 完全不要派工作給它（任何形式的呼叫都不行），改派其他家')
     for fam in ('claude', 'codex', 'gemini'):
+        if r[fam].get('disabled'):
+            continue
         h = headroom(r[fam])
         if h is None:
             continue
@@ -391,7 +402,7 @@ def advice(r):
             tips.append(f'{fam} 剩 {h}% → 只留給非它不可的步驟，其餘改派別家')
         elif h < 40:
             tips.append(f'{fam} 剩 {h}% → 少派探索型工作，給明確、短的任務')
-    if r['gemini'].get('last_status') == 'quota':
+    if r['gemini'].get('last_status') == 'quota' and not r['gemini'].get('disabled'):
         tips.append('gemini 最近一次撞到 quota → 研究改派 Claude researcher 或 Codex scout')
     if r['local']['participates']:
         tips.append('本地模型已啟用 → 大量 / 隱私 / 草稿 / 反方角色優先給本地，雲端額度留給判斷')
@@ -401,7 +412,12 @@ def advice(r):
 
 
 def build(live=True):
-    r = {'claude': claude_quota(live), 'codex': codex_quota(live), 'gemini': gemini_quota(), 'local': local_roster(),
+    off = disabled_models()
+    off_entry = lambda: {'disabled': True, 'source': '已停用（像素辦公室 ⚙ 可重新啟用）', '5h': None, 'week': None}
+    r = {'claude': claude_quota(live),
+         'codex': off_entry() if 'codex' in off else codex_quota(live),
+         'gemini': off_entry() if 'gemini' in off else gemini_quota(),
+         'local': local_roster(),
          'strengths': STRENGTHS, 'generated': dt.datetime.now().astimezone().isoformat(timespec='seconds')}
     for fam in ('claude', 'codex', 'gemini'):
         r[fam]['headroom'] = headroom(r[fam])
@@ -415,6 +431,9 @@ def show(r):
     print('== 額度（已用）==')
     for fam in ('claude', 'codex', 'gemini'):
         q = r[fam]
+        if q.get('disabled'):
+            print(f"{fam:7} ⛔ 已停用：不要派任何工作給它（像素辦公室 ⚙ 可重新啟用）")
+            continue
         extra = f"預設模型 {q.get('default_model')}" if q.get('default_model') else ''
         if fam == 'gemini':
             extra = f"今天 {q['runs_today']} 次，最近狀態 {q.get('last_status', '—')}，來源 {q.get('source')}"
@@ -429,7 +448,7 @@ def show(r):
         print(f'local   不參與（{why}）')
     print('\n== 強項 ==')
     for fam, s in r['strengths'].items():
-        if fam == 'local' and not L['participates']:
+        if (fam == 'local' and not L['participates']) or r.get(fam, {}).get('disabled'):
             continue
         print(f"{fam:7} 強：{'、'.join(s['good'])}\n        弱：{'、'.join(s['weak'])}｜成本：{s['cost']}")
     print('\n== 分工建議 ==')

@@ -11,6 +11,12 @@ Core law: **the main loop's tokens buy judgment, not throughput.** Claude writes
 calls and the final synthesis. Everything else goes to the cheapest lane that can carry it, from the family that
 is best at it, within the budget that family has left.
 
+## Disabled families
+
+`roster.py` marks a family the user turned off in Pixel Office (⚙ → 停用) with `disabled: true` (⛔ in the table).
+Never call a disabled family in any form — no direct CLI calls, no fleets, no debate seats, no fallback chains — and
+route its work to the remaining families. If Codex is disabled, image generation is unavailable: say so.
+
 ## 0. Roster first
 
 ```

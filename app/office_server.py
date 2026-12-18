@@ -53,7 +53,8 @@ def _probe_usage_in_background():
     def work():
         try:
             before = fetched()
-            roster.codex_quota(live=True)    # 免費查詢（不呼叫模型），到期才會真的查
+            if 'codex' not in disabled_models():
+                roster.codex_quota(live=True)    # 免費查詢（不呼叫模型），到期才會真的查
             roster.claude_quota(live=True)   # 到期才會真的探測
             if fetched() != before:          # 有新資料才讓額度快取失效
                 with _roster_cache_lock:
@@ -87,6 +88,9 @@ def start_chat(data):
         raise ApiError(400, 'models 必須是字串陣列')
     enabled = {a.get('id'): a for a in local_agents()}
     cloud = [m for m in ('codex', 'gemini') if m in models]
+    for m in cloud:
+        if m in disabled_models():
+            raise ApiError(400, f'{m} 已停用（⚙ 模型設定可重新啟用）')
     locals_ = []
     for m in models:
         if m.startswith('local-'):
@@ -98,7 +102,7 @@ def start_chat(data):
     if not cloud and not locals_:
         raise ApiError(400, '至少選一個 Claude 以外的模型')
     # 沒安裝或確定沒登入的模型，送出前就擋下，不要等 Claude 呼叫失敗才發現
-    status = accounts.check_all()
+    status = accounts.check_all(skip=disabled_models())
     for family in ['claude', *cloud]:
         if not status[family]['usable']:
             raise ApiError(400, status[family]['message'])
@@ -718,8 +722,14 @@ def parse_ledger(path, n):
 def cloud_snapshot():
     ledger = read_ledger()
     agents = []
+    off = disabled_models()
     for agent_id, name, fn in (('claude', 'Claude', claude_state), ('codex', 'Codex', codex_state),
                                ('gemini', 'Gemini', lambda: gemini_state(ledger))):
+        if agent_id in off:   # 停用：完全不讀它的檔案
+            agents.append({'id': agent_id, 'name': name, 'kind': 'cloud', 'disabled': True, 'state': 'offline',
+                           'model': '', 'task': '', 'task_full': '', 'detail': '已停用（⚙ 可重新啟用）',
+                           'updated': None, 'sessions': 0, 'tokens': None})
+            continue
         try:
             agent = fn()
         except Exception as e:  # 單一來源壞掉不影響其他
@@ -982,6 +992,32 @@ def switch_default(data):
     return {'ok': True, 'current': model, 'backup': str(backup) if backup else None}
 
 
+def disabled_models():
+    """使用者停用的雲端模型（office_config.json 的 disabled_models）：不讀它、不讓對話框派工作給它。"""
+    v = office_config().get('disabled_models') or []
+    return {m for m in v if m in ('codex', 'gemini')} if isinstance(v, list) else set()
+
+
+def set_disabled(data):
+    model, off = data.get('model'), data.get('disabled')
+    if model not in ('codex', 'gemini') or not isinstance(off, bool):
+        raise ApiError(400, 'model 只能是 codex / gemini，disabled 必須是 true / false')
+    with office_lock:
+        raw = read_optional(OFFICE_CONFIG)
+        try:
+            config = json.loads(raw.decode('utf-8-sig')) if raw else {}
+        except ValueError as e:
+            raise ApiError(500, f'office_config.json 格式錯誤：{e}') from e
+        current = set(config.get('disabled_models') or [])
+        current = current | {model} if off else current - {model}
+        config['disabled_models'] = sorted(current)
+        atomic_write(OFFICE_CONFIG, (json.dumps(config, indent=2, ensure_ascii=False) + '\n').encode('utf-8'))
+    accounts.clear_cache()
+    with _roster_cache_lock:
+        _roster_cache['t'] = 0.0
+    return {'ok': True, 'disabled_models': config['disabled_models']}
+
+
 def office_config():
     """整份 office_config.json（沒有檔案 → 空設定）。格式見 config/office_config.example.json。"""
     raw = read_optional(OFFICE_CONFIG)
@@ -1010,7 +1046,7 @@ def chat_settings():
     except ApiError:
         cfg = {}
     models = cfg.get('models') if isinstance(cfg.get('models'), dict) else {}
-    codex = models.get('codex') or current_default('codex')
+    codex = '' if 'codex' in disabled_models() else (models.get('codex') or current_default('codex'))
     gemini = models.get('gemini') or ''
     workspace = cfg.get('workspace') or ''
     return {'codex_model': codex if isinstance(codex, str) else '',
@@ -1286,11 +1322,13 @@ def snapshot():
 
 def models_snapshot():
     ollama, _ = ollama_status()
-    choices = codex_choices()
+    off = disabled_models()
+    codex = ({'current': '', 'choices': [], 'disabled': True} if 'codex' in off
+             else {'current': current_default('codex'), 'choices': codex_choices()})
     gemini = next(agent for agent in cloud_snapshot()['agents'] if agent['id'] == 'gemini')
     with office_lock:
         return {'ollama': ollama, 'local_agents': local_agents(),
-                'codex': {'current': current_default('codex'), 'choices': choices},
+                'codex': codex,
                 'claude': {'current': current_default('claude'), 'choices': CLAUDE_CHOICES},
                 'gemini': {'current': gemini.get('model', ''), 'choices': GEMINI_CHOICES, 'readonly': True}}
 
@@ -1368,7 +1406,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, health())
             if path == '/api/accounts':
                 refresh = parse_qs(urlsplit(self.path).query).get('refresh') == ['1']
-                return self._json(200, accounts.check_all(force=refresh))
+                return self._json(200, accounts.check_all(force=refresh, skip=disabled_models()))
             chat_poll = re.fullmatch(r'/api/chat/([0-9a-f]{12})', path)
             if chat_poll:
                 q = parse_qs(urlsplit(self.path).query)
@@ -1418,6 +1456,8 @@ class H(BaseHTTPRequestHandler):
                     raise ApiError(500, str(e)) from None
             elif chat_stop:
                 result = {'ok': chat_bridge.stop(chat_stop.group(1))}
+            elif path == '/api/disable':
+                result = set_disabled(data)
             elif path == '/api/switch':
                 result = switch_default(data)
             elif path in ('/api/local/add', '/api/local/remove', '/api/local/switch'):

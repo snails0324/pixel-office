@@ -84,6 +84,7 @@ def message(family, state):
         'missing': f"{i['name']} 未安裝：{i['install']}",
         'logged_out': f"{i['name']} 尚未登入：在終端機執行 `{i['login']}`（帳號：{i['signup']}）",
         'unknown': f"{i['name']} 已安裝，但無法確認是否登入；若呼叫失敗請執行 `{i['login']}`",
+        'disabled': f"{i['name']} 已停用（⚙ 模型設定可重新啟用）",
     }[state]
 
 
@@ -94,14 +95,17 @@ def check_one(family):
             'login': INFO[family]['login'], 'name': INFO[family]['name']}
 
 
-def check_all(force=False):
-    """三家同時檢查（最慢約數秒），結果快取 60 秒。"""
+def check_all(force=False, skip=()):
+    """三家同時檢查（最慢約數秒），結果快取 60 秒。skip = 使用者停用的模型：完全不執行它的 CLI。"""
+    skip = frozenset(skip)
     with _lock:
-        if not force and _cache['v'] is not None and time.time() - _cache['t'] < CACHE_SECONDS:
+        if (not force and _cache['v'] is not None and _cache.get('skip') == skip
+                and time.time() - _cache['t'] < CACHE_SECONDS):
             return _cache['v']
-    result = {}
+    result = {f: {'state': 'disabled', 'usable': False, 'message': message(f, 'disabled'),
+                  'login': INFO[f]['login'], 'name': INFO[f]['name']} for f in skip if f in CHECKS}
     threads = [threading.Thread(target=lambda f=f: result.__setitem__(f, check_one(f)), daemon=True)
-               for f in CHECKS]
+               for f in CHECKS if f not in skip]
     for t in threads:
         t.start()
     for t in threads:
@@ -110,7 +114,7 @@ def check_all(force=False):
         result.setdefault(f, {'state': 'unknown', 'usable': True, 'message': message(f, 'unknown'),
                               'login': INFO[f]['login'], 'name': INFO[f]['name']})
     with _lock:
-        _cache.update(v=result, t=time.time())
+        _cache.update(v=result, t=time.time(), skip=skip)
     return result
 
 
