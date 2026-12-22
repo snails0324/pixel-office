@@ -354,6 +354,15 @@ def launch_app(browser, url, args):
     raise RuntimeError("15 秒內找不到迷你辦公室視窗。")
 
 
+def show_error(text):
+    """用 pythonw / pyw 啟動時沒有主控台，錯誤訊息會直接消失 → 改跳出視窗。"""
+    if os.name == "nt" and sys.stderr is None:
+        try:
+            ctypes.windll.user32.MessageBoxW(None, text, "像素辦公室", 0x10)
+        except (AttributeError, OSError):
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="啟動三方像素辦公室的浮動視窗",
@@ -404,6 +413,7 @@ def main():
         return 0
     except (RuntimeError, OSError) as exc:
         print(f"錯誤：{exc}", file=sys.stderr)
+        show_error(f"像素辦公室無法啟動：\n{exc}")
         return 1
     except KeyboardInterrupt:
         print("收到中止指令。")

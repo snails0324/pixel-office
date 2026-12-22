@@ -25,6 +25,16 @@ class PortableTests(unittest.TestCase):
         self.office.OFFICE_CONFIG = self.config
         self.chat = importlib.import_module('chat_bridge')
 
+    def test_start_bat_is_safe_for_cmd(self):
+        # LF 換行或 chcp 之前有中文 → cmd 會讀錯行，雙擊完全沒反應
+        raw = (ROOT / 'start.bat').read_bytes()
+        self.assertNotIn(b'\n', raw.replace(b'\r\n', b''), 'start.bat 必須是 CRLF')
+        head = raw.split(b'chcp 65001', 1)[0]
+        self.assertTrue(head.isascii(), 'chcp 之前只能有 ASCII')
+        self.assertIn(b'pyw.exe -3', raw)
+        attrs = (ROOT / '.gitattributes').read_text(encoding='utf-8')
+        self.assertIn('*.bat text eol=crlf', attrs)
+
     def test_scripts_are_bundled(self):
         for name in ('roster.py', 'local.py', 'ledger.py'):
             self.assertTrue((ROOT / 'orchestration' / 'scripts' / name).is_file(), name)
