@@ -101,6 +101,7 @@ python install.py
 | `models.codex` | 對話框派工給 Codex 時用的模型；空白 = 用 `~/.codex/config.toml` 的預設 |
 | `models.gemini` | 派工給 Gemini（`agy --model`）的模型；空白 = 用 agy 自己的預設 |
 | `workspace` | 對話框的工作資料夾；空白 = `~/PixelOffice/workspace` |
+| `auto_shutdown_minutes` | 迷你視窗關掉後，沒有任何辦公室頁面多久就自動關伺服器（預設 0 = 不關，一直執行；Edge 會讓背景分頁睡眠，設太短會誤關） |
 | `disabled_models` | 停用的雲端模型，例如 `["codex"]`：辦公室不再讀它（狀態、額度、登入），對話框與 orchestration 也不派工作給它。在 ⚙ 模型設定按「停用 / 重新啟用」即可 |
 | `codex_usage_probe_minutes` | 多久即時讀一次 Codex 用量（預設 10 分鐘；走 `codex app-server` 查詢，不呼叫模型、不花額度；最長 180 分鐘，0 = 關閉） |
 | `claude_usage_probe_minutes` | 多久即時讀一次 Claude 用量（預設 10 分鐘，每次約 1k token、用 haiku；0 = 關閉，只用 Claude Code 自己的舊快取） |

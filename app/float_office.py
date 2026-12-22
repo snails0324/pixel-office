@@ -1,6 +1,7 @@
 """啟動三方像素辦公室的浮動（迷你）視窗。
 
-Windows：用 Edge/Chrome 的 app 模式開一個置頂的小視窗，關掉後自動收掉伺服器。
+Windows：用 Edge/Chrome 的 app 模式開一個置頂的小視窗。伺服器預設一直執行（關掉視窗也不停），
+         設定 auto_shutdown_minutes > 0 才會在沒有任何辦公室頁面這麼久之後自動收掉。
 macOS / Linux：用找得到的 Chromium 系瀏覽器開 app 視窗（不支援置頂），找不到就用預設瀏覽器。
 """
 import argparse
@@ -99,7 +100,33 @@ def api_lifecycle(port):
         connection.close()
 
 
-def shutdown_check(lifecycle, now, inactive_checks, failed_checks):
+def auto_shutdown_minutes():
+    """office_config.json 的 auto_shutdown_minutes：0（預設）= 不自動關伺服器。
+
+    以前視窗關掉約 1 分鐘就會收掉伺服器，但 Edge 會讓背景分頁降頻、甚至睡眠，
+    完整頁明明還開著也停止輪詢 → 伺服器被誤關、網頁斷線。所以預設不再自動關。
+    """
+    path = os.environ.get("OFFICE_CONFIG") or Path.home() / ".claude" / "orchestration" / "office_config.json"
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            value = json.load(f).get("auto_shutdown_minutes", 0)
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else 0
+
+
+def keep_serving(child, port):
+    """視窗關掉之後：預設讓伺服器繼續跑；有設定 auto_shutdown_minutes 才等它閒置後關掉。"""
+    minutes = auto_shutdown_minutes()
+    if not minutes:
+        print(f"伺服器會持續執行：完整頁 http://127.0.0.1:{port}/ 隨時可開。"
+              "要關掉就結束這個 python 程式（或重開機）。", flush=True)
+        child.wait()
+        return
+    wait_for_inactivity(child, port, max(INACTIVE_CHECK_LIMIT, round(minutes * 60 / LIFECYCLE_INTERVAL)))
+
+
+def shutdown_check(lifecycle, now, inactive_checks, failed_checks, limit=INACTIVE_CHECK_LIMIT):
     """Return the updated inactive and failure counts and the shutdown decision."""
     if lifecycle is None:
         failed_checks += 1
@@ -108,10 +135,10 @@ def shutdown_check(lifecycle, now, inactive_checks, failed_checks):
     if any(lifecycle[key] for key in ACTIVITY_KEYS) or (handoff is not None and now < handoff):
         return 0, 0, False
     inactive_checks += 1
-    return inactive_checks, 0, inactive_checks >= INACTIVE_CHECK_LIMIT
+    return inactive_checks, 0, inactive_checks >= limit
 
 
-def wait_for_inactivity(child, port):
+def wait_for_inactivity(child, port, limit=INACTIVE_CHECK_LIMIT):
     inactive_checks = failed_checks = 0
     announced = False
     while child.poll() is None:
@@ -120,7 +147,7 @@ def wait_for_inactivity(child, port):
             return
         lifecycle = api_lifecycle(port)
         inactive_checks, failed_checks, should_stop = shutdown_check(
-            lifecycle, time.time(), inactive_checks, failed_checks)
+            lifecycle, time.time(), inactive_checks, failed_checks, limit)
         if should_stop:
             return
         if inactive_checks == failed_checks == 0 and not announced:
@@ -366,7 +393,7 @@ def main():
         if browser:
             launch_app(browser, url, args)
             if child is not None:
-                wait_for_inactivity(child, args.port)
+                keep_serving(child, args.port)
         else:
             print("找不到 Edge 或 Chrome，改用預設瀏覽器。此模式無法置頂。")
             if not webbrowser.open(url):

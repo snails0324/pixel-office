@@ -244,6 +244,7 @@ class OfficeTests(unittest.TestCase):
                         patch.object(launcher, 'wait_for_server'), \
                         patch.object(launcher, 'find_browser', return_value='fake-browser'), \
                         patch.object(launcher, 'launch_app'), \
+                        patch.object(launcher, 'auto_shutdown_minutes', return_value=1), \
                         patch.object(launcher, 'api_lifecycle', side_effect=responses) as lifecycle, \
                         patch.object(launcher, 'time') as clock, \
                         patch.object(launcher, 'print', create=True) as printed:
@@ -260,6 +261,22 @@ class OfficeTests(unittest.TestCase):
                     spawn.assert_not_called()
                     lifecycle.assert_not_called()
                     child.terminate.assert_not_called()
+
+    def test_launcher_keeps_server_running_by_default(self):
+        # Edge 會讓背景分頁睡眠、停止輪詢 → 預設不可以因為「看起來沒人用」就關掉伺服器
+        child = Mock()
+        with patch.object(float_office, 'auto_shutdown_minutes', return_value=0), \
+                patch.object(float_office, 'wait_for_inactivity') as waiting, \
+                patch.object(float_office, 'print', create=True):
+            float_office.keep_serving(child, 8765)
+        child.wait.assert_called_once_with()
+        waiting.assert_not_called()
+        config = self.home / 'cfg.json'
+        for raw, expected in (('{"auto_shutdown_minutes": 30}', 30), ('{"auto_shutdown_minutes": -1}', 0),
+                              ('{"auto_shutdown_minutes": "x"}', 0), ('{}', 0), ('not json', 0)):
+            config.write_text(raw, encoding='utf-8')
+            with patch.dict(os.environ, OFFICE_CONFIG=str(config)):
+                self.assertEqual(float_office.auto_shutdown_minutes(), expected, raw)
 
     def test_humanize_task_and_project(self):
         for text, expected in [
